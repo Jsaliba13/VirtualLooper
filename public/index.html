@@ -5015,6 +5015,9 @@ function PhotoPicker({ profile, onChange, preview = true }) {
   );
 }
 const LIVE_LAST = {};
+// Live sync is on for host games unless the host explicitly turned it off (live === false).
+function vlLiveOn(g) { return !!g && g.live !== false; }
+function vlIsHostDevice(g) { return !!g && !g.spectating && !g.scorer && (g.players || []).some((p) => p.id === 'host' && p.isHost); }
 function serializeGame(g) {
   const o = { ...g };
   delete o.celebrated; delete o.spectating; delete o.scorer;
@@ -5110,9 +5113,9 @@ function GameShare({ game, updateGame }) {
       </button>
       {open && (
         <div className='mt-3'>
-          <Toggle checked={!!game.live} onChange={(v) => updateGame({ ...game, live: v })} label='Live sync (friends watch with the join code)' />
-          {game.live && <p className='text-[11px] mb-3' style={{ color: COLORS.textFaint }}>On. Friends open VirtualLooper, go to Games, type the join code <span style={{ color: COLORS.gold }}>{game.joinCode}</span> and tap Join to watch live. They need to be signed in to Claude. You enter the scores; they see them within a few seconds.</p>}
-          {game.live && LIVE_DB && LIVE_DB.supportsScorers && (
+          <Toggle checked={vlLiveOn(game)} onChange={(v) => updateGame({ ...game, live: v })} label='Live sync (friends watch with the join code)' />
+          {vlLiveOn(game) && <p className='text-[11px] mb-3' style={{ color: COLORS.textFaint }}>On. Friends open this site, go to Games, type the join code <span style={{ color: COLORS.gold }}>{game.joinCode}</span> and tap Join to watch live. They see scores within a few seconds. To let a player enter scores from their own phone, send them a scorer link below.</p>}
+          {vlLiveOn(game) && LIVE_DB && LIVE_DB.supportsScorers && (
             <div className='mb-3'>
               <div className='text-[11px] mb-1.5' style={{ color: COLORS.textFaint }}>Let a player enter scores from their phone</div>
               <div className='flex flex-wrap gap-2'>
@@ -5126,6 +5129,7 @@ function GameShare({ game, updateGame }) {
               {scorerText && <InviteBox text={scorerText} />}
             </div>
           )}
+          {!vlLiveOn(game) && <p className='text-[11px] mb-3' style={{ color: COLORS.textFaint }}>Off. The join code will not find this game until you turn Live sync back on.</p>}
           <div className='text-[11px] mb-1.5' style={{ color: COLORS.textFaint }}>Send to</div>
           <div className='flex flex-wrap gap-2'>
             {[{ id: 'all', name: 'Everyone (they pick)' }].concat(others).map((p) => (
@@ -6196,7 +6200,7 @@ function GamesTab({ games, setGames, activeGameId, setActiveGameId, friends, set
   function updateGame(next) { setGames(games.map((g) => (g.id === next.id ? next : g))); }
   function createGame(g) { setGames([g, ...games]); setActiveGameId(g.id); setView('active'); }
   function openGame(id) { setActiveGameId(id); setView('active'); }
-  const WATCH_FAIL = 'No live game found for that code. The host needs to turn on Live sync first, and you need to be signed in to Claude.';
+  const WATCH_FAIL = 'No live game found for that code. Check the code with the host. The host\'s phone needs to have the game open on this site with Live sync on.';
   async function watchByCode() {
     const code = joinCode.trim().toUpperCase();
     if (!LIVE_DB || code.length < 4 || code.length > 12) return false;
@@ -6266,7 +6270,7 @@ function GamesTab({ games, setGames, activeGameId, setActiveGameId, friends, set
           <div className="text-[13px]" style={{ color: COLORS.text }}>Delete this game?</div>
           <p className="text-[11px] mt-1" style={{ color: COLORS.textFaint }}>It is removed from this device, along with its scores. This can't be undone.</p>
           <div className="flex gap-2 mt-2.5">
-            <Btn variant="danger" onClick={() => { const dg = games.find((x) => x.id === delId); if (dg && dg.live && !dg.spectating && !dg.scorer && LIVE_DB && LIVE_DB.removeGame) { try { const rp = LIVE_DB.removeGame(dg.joinCode); if (rp && rp.catch) rp.catch(() => {}); } catch (e) { /* ignore */ } } deleteGame(delId); }} className="flex-1 py-2">Yes, delete it</Btn>
+            <Btn variant="danger" onClick={() => { const dg = games.find((x) => x.id === delId); if (dg && vlLiveOn(dg) && vlIsHostDevice(dg) && LIVE_DB && LIVE_DB.removeGame) { try { const rp = LIVE_DB.removeGame(dg.joinCode); if (rp && rp.catch) rp.catch(() => {}); } catch (e) { /* ignore */ } } deleteGame(delId); }} className="flex-1 py-2">Yes, delete it</Btn>
             <Btn variant="ghost" onClick={() => setDelId(null)} className="py-2">Keep</Btn>
           </div>
         </Card>
@@ -6923,11 +6927,12 @@ function App() {
     if (!dbReady) return undefined;
     const t = setTimeout(() => {
       games.forEach((g) => {
-        if (!g.live || g.spectating) return;
+        if (!vlLiveOn(g) || g.spectating) return;
+        if (!g.scorer && !vlIsHostDevice(g)) return;
         const s = serializeGame(g);
         if (LIVE_LAST[g.id] === s) return;
         LIVE_LAST[g.id] = s;
-        const fail = () => setSyncErr('Live sync could not save. Check you are signed in to Claude.');
+        const fail = () => setSyncErr('Live sync could not save. Check your connection; it will retry on the next change.');
         try {
           const r = LIVE_DB.doc('games/' + g.joinCode).set({ json: s, by: profile.name || '', t: Date.now() });
           if (r && r.then) r.then(() => setSyncErr(''), fail);
@@ -6938,7 +6943,7 @@ function App() {
   }, [games, dbReady]);
 
   // watcher side: apply updates the host publishes
-  const liveKey = games.filter((g) => g.live && (g.spectating || g.scorer || (LIVE_DB && LIVE_DB.supportsScorers))).map((g) => g.id + '|' + g.joinCode).join(',');
+  const liveKey = games.filter((g) => vlLiveOn(g) && (g.spectating || g.scorer || (vlIsHostDevice(g) && LIVE_DB && LIVE_DB.supportsScorers))).map((g) => g.id + '|' + g.joinCode).join(',');
   useEffect(() => {
     if (!dbReady || !liveKey) return undefined;
     const unsubs = [];
