@@ -5101,7 +5101,7 @@ function GameShare({ game, updateGame }) {
   if (game.spectating || game.scorer) {
     return (
       <Card className='p-3.5 mt-2.5'>
-        <span className='text-[13px] flex items-center gap-1.5' style={{ color: COLORS.emerald }}><span className='w-1.5 h-1.5 rounded-full' style={{ background: COLORS.emerald }} /> {game.scorer ? 'You can enter scores for this game and everyone sees them live.' : 'Watching live. Scores update here as scores are entered.'}</span>
+        <span className='text-[13px] flex items-center gap-1.5' style={{ color: COLORS.emerald }}><span className='w-1.5 h-1.5 rounded-full' style={{ background: COLORS.emerald }} /> {game.scorer ? 'You can enter scores for this game and everyone sees them live.' : game.me ? ('Watching live as ' + ((game.players.find((x) => x.id === game.me) || {}).name || 'a player') + '. ' + (game.claimPending ? 'Waiting for the host to give you scoring access.' : game.claimDenied ? 'The host did not give scoring access.' : 'Scores update here as scores are entered.')) : 'Watching live. Scores update here as scores are entered.'}</span>
       </Card>
     );
   }
@@ -5640,6 +5640,16 @@ function ManagePlayersModal({ game, updateGame, onClose }) {
 
 function ManageScorersModal({ game, updateGame, onClose }) {
   const scorers = game.scorers || game.players.map((p) => p.id);
+  const liveReq = !!(vlLiveOn(game) && vlIsHostDevice(game) && LIVE_DB && LIVE_DB.listClaims);
+  const [reqs, setReqs] = useState([]);
+  function loadReqs() {
+    if (!liveReq) return;
+    try { const pr = LIVE_DB.listClaims(game.joinCode); if (pr && pr.then) pr.then((j) => setReqs((j && j.claims) || []), () => {}); } catch (e) { /* ignore */ }
+  }
+  useEffect(() => { loadReqs(); const iv = setInterval(loadReqs, 4000); return () => clearInterval(iv); }, []);
+  function decide(id, ok) {
+    try { const pr = ok ? LIVE_DB.approveClaim(game.joinCode, id) : LIVE_DB.denyClaim(game.joinCode, id); if (pr && pr.then) pr.then(loadReqs, loadReqs); } catch (e) { /* ignore */ }
+  }
   function toggle(id) {
     const set = new Set(scorers);
     set.has(id) ? set.delete(id) : set.add(id);
@@ -5652,6 +5662,27 @@ function ManageScorersModal({ game, updateGame, onClose }) {
           <Display className="text-[18px]" style={{ color: COLORS.text }}>Manage Scorers</Display>
           <button onClick={onClose}><X size={18} style={{ color: COLORS.textFaint }} /></button>
         </div>
+        {liveReq && (
+          <div className="mb-3">
+            <div className="text-[11px] mb-1.5" style={{ color: COLORS.textFaint }}>Join requests</div>
+            {reqs.length === 0 && <p className="text-[12px]" style={{ color: COLORS.textDim }}>No requests yet. When someone joins with the code and picks their name, they show up here.</p>}
+            {reqs.map((c) => {
+              const rp = game.players.find((x) => x.id === c.playerId);
+              return (
+                <div key={c.id} className="flex items-center justify-between py-1.5">
+                  <span className="text-[13px]" style={{ color: COLORS.text }}>{rp ? rp.name : c.label}{rp && rp.group != null ? ' \u00b7 Group ' + rp.group : ''}</span>
+                  {c.status === 'pending' ? (
+                    <div className="flex gap-1.5">
+                      <button onClick={() => decide(c.id, true)} className="px-2.5 py-1 rounded-lg text-[11px] font-semibold" style={{ background: COLORS.emerald, color: '#06130D' }}>Give scoring</button>
+                      <button onClick={() => decide(c.id, false)} className="px-2.5 py-1 rounded-lg text-[11px]" style={{ border: '1px solid ' + COLORS.border, color: COLORS.textDim }}>Deny</button>
+                    </div>
+                  ) : <span className="text-[11px]" style={{ color: c.status === 'approved' ? COLORS.emerald : COLORS.textFaint }}>{c.status === 'approved' ? 'Can score' : 'Denied'}</span>}
+                </div>
+              );
+            })}
+            <p className="text-[11px] mt-1" style={{ color: COLORS.textFaint }}>In a tournament, an approved player can score their own group. In other games they can score the whole game.</p>
+          </div>
+        )}
         <p className="text-[12px] mb-3" style={{ color: COLORS.textFaint }}>Choose who's allowed to enter scores for this game.</p>
         <div className="space-y-2">
           {game.players.map((p) => (
@@ -6190,6 +6221,17 @@ function GamesTab({ games, setGames, activeGameId, setActiveGameId, friends, set
   const [joinError, setJoinError] = useState('');
   const [delId, setDelId] = useState(null);
   const [pastSel, setPastSel] = useState('');
+  const [pick, setPick] = useState(null);
+  function finishPick(pid) {
+    const g = pick.g;
+    LIVE_LAST[g.id] = pick.json;
+    const p = pid ? g.players.find((x) => x.id === pid) : null;
+    const canAsk = !!(p && LIVE_DB && LIVE_DB.requestScoring);
+    setGames([{ ...g, live: true, spectating: true, me: pid || undefined, claimPending: canAsk }, ...games]);
+    if (canAsk) { try { const rq = LIVE_DB.requestScoring(g.joinCode, pid, p.name); if (rq && rq.catch) rq.catch(() => {}); } catch (e) { /* ignore */ } }
+    setPick(null); setJoinCode(''); setJoinError('');
+    openGame(g.id);
+  }
   function deleteGame(id) {
     setGames(games.filter((g) => g.id !== id));
     if (activeGameId === id) setActiveGameId(null);
@@ -6210,10 +6252,8 @@ function GamesTab({ games, setGames, activeGameId, setActiveGameId, friends, set
       const d = snap.data();
       const g = JSON.parse(d.json);
       if (games.some((x) => x.id === g.id)) { setJoinCode(''); setJoinError(''); openGame(g.id); return true; }
-      LIVE_LAST[g.id] = d.json;
-      setGames([{ ...g, live: true, spectating: true }, ...games]);
-      setJoinCode(''); setJoinError('');
-      openGame(g.id);
+      setPick({ g, json: d.json });
+      setJoinError('');
       return true;
     } catch (e) { return false; }
   }
@@ -6263,6 +6303,26 @@ function GamesTab({ games, setGames, activeGameId, setActiveGameId, friends, set
       </Card>
       <p className="text-[11px] mt-1.5" style={{ color: COLORS.textFaint }}>Join adds a game to your list. Watch lets anyone follow a live game by its code, view only, without being a player.</p>
       {joinError && <p className="text-[12px] mt-1.5" style={{ color: COLORS.neg }}>{joinError}</p>}
+      {pick && (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.75)' }}>
+          <div className="w-full max-w-[360px] rounded-3xl p-5 max-h-[85%] overflow-y-auto" style={{ background: COLORS.card2, border: '1px solid ' + COLORS.gold }}>
+            <Display className="text-[22px]" style={{ color: COLORS.goldLight }}>Who are you?</Display>
+            <p className="text-[12px] mt-1" style={{ color: COLORS.textDim }}>{(GAME_TYPES.find((t) => t.key === pick.g.type) || {}).label}{pick.g.courseName ? ' at ' + pick.g.courseName : ''}. Pick your name from the players in this game. The host can then let you enter scores.</p>
+            <div className="mt-3 space-y-1.5">
+              {pick.g.players.map((p) => (
+                <button key={p.id} onClick={() => finishPick(p.id)} className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl" style={{ border: '1px solid ' + COLORS.border }}>
+                  <span className="text-[13px] flex items-center gap-1.5" style={{ color: COLORS.text }}><PlayerDot color={p.color} /> {p.name}</span>
+                  {p.group != null && <span className="text-[11px]" style={{ color: COLORS.textFaint }}>Group {p.group}</span>}
+                </button>
+              ))}
+            </div>
+            <div className="flex gap-2 mt-4">
+              <Btn variant="ghost" onClick={() => finishPick(null)} className="flex-1 py-2.5">I'm just watching</Btn>
+              <Btn variant="ghost" onClick={() => setPick(null)} className="py-2.5">Cancel</Btn>
+            </div>
+          </div>
+        </div>
+      )}
 
       <SectionLabel>Live Games</SectionLabel>
       {delId && (
@@ -6963,14 +7023,14 @@ function App() {
             if (LIVE_LAST[id] === rs) return;
             let next;
             if (cur.spectating) {
-              next = { ...remote, live: true, spectating: true, celebrated: cur.celebrated };
+              next = { ...remote, live: true, spectating: true, celebrated: cur.celebrated, me: cur.me, claimPending: cur.claimPending, claimDenied: cur.claimDenied };
               LIVE_LAST[id] = rs;
             } else {
               const dirty = serializeGame(cur) !== LIVE_LAST[id];
               const newer = (remote.round || 1) > (cur.round || 1);
               const merged = newer ? (remote.scores || {}) : mergeScoreTables(cur.scores, remote.scores, !dirty);
               if (JSON.stringify(merged) === JSON.stringify(cur.scores) && !cur.scorer) { if (!dirty) LIVE_LAST[id] = serializeGame(cur); return; }
-              next = cur.scorer ? { ...remote, live: true, scorer: cur.scorer, spectating: false, celebrated: cur.celebrated, scores: merged } : { ...cur, scores: merged };
+              next = cur.scorer ? { ...remote, live: true, scorer: cur.scorer, spectating: false, celebrated: cur.celebrated, me: cur.me, scores: merged } : { ...cur, scores: merged };
               if (!dirty) LIVE_LAST[id] = serializeGame(next);
             }
             setGames((prev) => prev.map((x) => (x.id === id ? next : x)));
@@ -6981,6 +7041,26 @@ function App() {
     });
     return () => unsubs.forEach((u) => { try { u(); } catch (e) { /* ignore */ } });
   }, [dbReady, liveKey]);
+
+  // joiner side: once the host approves a scoring request, this phone becomes a scorer
+  const claimKey = games.filter((g) => g.claimPending).map((g) => g.id + '|' + g.joinCode).join(',');
+  useEffect(() => {
+    if (!claimKey || !LIVE_DB || !LIVE_DB.claimStatus) return undefined;
+    const tick = () => claimKey.split(',').forEach((k) => {
+      const parts = k.split('|'); const id = parts[0], code = parts[1];
+      try {
+        const pr = LIVE_DB.claimStatus(code);
+        if (pr && pr.then) pr.then((r) => {
+          if (!r) return;
+          if (r.status === 'approved') setGames((prev) => prev.map((x) => (x.id === id ? { ...x, claimPending: false, claimDenied: false, spectating: false, scorer: r.group != null ? { group: r.group } : true } : x)));
+          else if (r.status === 'denied' || r.status === 'none') setGames((prev) => prev.map((x) => (x.id === id ? { ...x, claimPending: false, claimDenied: r.status === 'denied' } : x)));
+        }, () => {});
+      } catch (e) { /* try again next time */ }
+    });
+    tick();
+    const iv = setInterval(tick, 4000);
+    return () => clearInterval(iv);
+  }, [claimKey, dbReady]);
 
   // account: profile, photo, bag, home course, friends and games follow your Claude sign-in
   const [cloudReady, setCloudReady] = useState(false);
