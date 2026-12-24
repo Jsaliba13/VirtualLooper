@@ -1,0 +1,59 @@
+// Smoke test: node scripts/test.js  (starts the server on a random port, checks roles + live stream)
+process.env.ADMIN_KEY = 'k123';
+process.env.DATA_DIR = require('os').tmpdir() + '/vl-test-' + Date.now();
+const { server } = require('../server.js');
+const assert = require('assert');
+server.listen(0, async () => {
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const j = async (m, p, b, k) => { const r = await fetch(base + p, { method: m, headers: { 'Content-Type': 'application/json', ...(k ? { 'x-vl-key': k } : {}) }, body: b ? JSON.stringify(b) : undefined }); return { s: r.status, j: await r.json() }; };
+  const game = { id: 'g1', joinCode: 'ABC123', players: [{ id: 'p1' }, { id: 'p2' }], scores: { p1: { 1: 4 }, p2: { 1: 5 } }, type: 'matchplay' };
+  let r = await j('PUT', '/api/games/ABC123', { game });
+  assert.equal(r.s, 200); const hostKey = r.j.hostKey; assert(hostKey);
+  r = await j('GET', '/api/games/ABC123'); assert.equal(r.s, 200); assert.equal(r.j.role, 'viewer');
+  r = await j('PUT', '/api/games/ABC123', { game }); assert.equal(r.s, 403, 'viewer cannot write');
+  r = await j('POST', '/api/games/ABC123/scorers', { playerId: 'p2' }); assert.equal(r.s, 403, 'only host grants');
+  r = await j('POST', '/api/games/ABC123/scorers', { playerId: 'p2', label: 'Sam' }, hostKey); assert.equal(r.s, 200); const tok = r.j.token;
+  // open a stream and watch for updates
+  const events = []; const ctl = new AbortController();
+  fetch(base + '/api/games/ABC123/stream', { signal: ctl.signal }).then(async (res) => { const rd = res.body.getReader(); const dec = new TextDecoder(); for (;;) { const { value, done } = await rd.read(); if (done) break; dec.decode(value).split('\n').filter((l) => l.startsWith('data:')).forEach((l) => events.push(JSON.parse(l.slice(5)))); } }).catch(() => {});
+  await new Promise((s) => setTimeout(s, 200));
+  // scorer writes hole 2 and tries to change the course name (must be ignored)
+  r = await j('PUT', '/api/games/ABC123', { game: { ...game, courseName: 'HACK', scores: { p1: { 2: 3 }, p2: { 2: 4 } } } }, tok);
+  assert.equal(r.s, 200); assert.equal(r.j.role, 'scorer');
+  r = await j('GET', '/api/games/ABC123');
+  assert.deepEqual(r.j.game.scores, { p1: { 1: 4, 2: 3 }, p2: { 1: 5, 2: 4 } }); assert.equal(r.j.game.courseName, undefined);
+  // host clears hole 1 with nulls and edits settings
+  r = await j('PUT', '/api/games/ABC123', { game: { ...game, courseName: 'Pebble', scores: { p1: { 1: null }, p2: { 1: null } } } }, hostKey);
+  assert.equal(r.s, 200);
+  r = await j('GET', '/api/games/ABC123'); assert.equal(r.j.game.courseName, 'Pebble'); assert.equal(r.j.game.scores.p1[1], null); assert.equal(r.j.game.scores.p1[2], 3);
+  // revoked scorer is read only
+  await j('DELETE', '/api/games/ABC123/scorers/' + tok, null, hostKey);
+  r = await j('PUT', '/api/games/ABC123', { game }, tok); assert.equal(r.s, 403);
+  await new Promise((s) => setTimeout(s, 200));
+  assert(events.length >= 3, 'stream delivered updates: ' + events.length);
+  assert.equal((await j('GET', '/api/games/NOPE99')).s, 404);
+  // admin upload replaces the served app
+  const up = (key, body) => fetch(base + '/admin/app', { method: 'POST', headers: { 'x-admin-key': key }, body }).then(async (x) => ({ s: x.status, j: await x.json() }));
+  assert.equal((await up('wrong', '<x>')).s, 403);
+  assert.equal((await up('k123', '<html>not the app</html>')).s, 400);
+  assert.equal((await up('k123', '<html><script type="text/plain" id="app-src">const APP_URL = \'https://a\';</script></html>')).s, 200);
+  const page = await (await fetch(base + '/')).text();
+  assert(page.includes('/vl-sync.js') && page.includes('window.location.origin'), 'served page was patched');
+  // --- tournament: groups, rounds, delete ---
+  const tg = { id: 'g2', joinCode: 'TRN001', tournament: true, round: 1, players: [{ id: 'a', group: 1 }, { id: 'b', group: 1 }, { id: 'c', group: 2 }], scores: { a: { 1: 4 }, b: { 1: 5 }, c: { 1: 6 } }, type: 'stableford' };
+  r = await j('PUT', '/api/games/TRN001', { game: tg }); const hk2 = r.j.hostKey;
+  r = await j('POST', '/api/games/TRN001/scorers', { playerId: 'a', label: 'A', group: 1 }, hk2); const g1tok = r.j.token;
+  r = await j('PUT', '/api/games/TRN001', { game: { ...tg, scores: { a: { 2: 3 }, c: { 2: 1 } } } }, g1tok); assert.equal(r.s, 200);
+  r = await j('GET', '/api/games/TRN001');
+  assert.equal(r.j.game.scores.a[2], 3, 'group scorer writes own group'); assert.equal(r.j.game.scores.c[2], undefined, 'group scorer cannot write other group');
+  // host starts round 2 (scores cleared), then a stale phone pushes round 1 scores
+  r = await j('PUT', '/api/games/TRN001', { game: { ...tg, round: 2, scores: { a: { 1: null, 2: null }, b: { 1: null }, c: { 1: null } } } }, hk2); assert.equal(r.s, 200);
+  r = await j('PUT', '/api/games/TRN001', { game: { ...tg, round: 1, scores: { a: { 1: 4 } } } }, g1tok); assert.equal(r.s, 409, 'stale scorer rejected');
+  r = await j('GET', '/api/games/TRN001'); assert.equal(r.j.game.round, 2); assert.equal(r.j.game.scores.a[1], null);
+  r = await j('PUT', '/api/games/TRN001', { game: { ...tg, round: 2, scores: { a: { 1: 5 } } } }, g1tok); assert.equal(r.s, 200);
+  r = await j('GET', '/api/games/TRN001'); assert.equal(r.j.game.scores.a[1], 5);
+  assert.equal((await j('DELETE', '/api/games/TRN001', null, g1tok)).s, 403, 'scorer cannot delete');
+  assert.equal((await j('DELETE', '/api/games/TRN001', null, hk2)).s, 200);
+  assert.equal((await j('GET', '/api/games/TRN001')).s, 404, 'deleted game is gone');
+  ctl.abort(); console.log('all backend checks passed, stream events:', events.length); process.exit(0);
+});
