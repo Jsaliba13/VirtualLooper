@@ -36,6 +36,7 @@ Set `ADMIN_KEY` (a long random string) as an environment variable on the host. T
 - Scorers can only add or change scores. Settings, players and bets are host only.
 - Tournament group scorers can only write scores for players in their own group (enforced on the server).
 - Starting the next round of a multi-round tournament clears the scores; phones still on the old round are told to refresh instead of overwriting them.
+- Joining by code: a player picks who they are from the players already in the game and asks for scoring access. The host approves or denies it (Manage Scorers). Approval makes that phone a scorer automatically; in a tournament they can only score their own group.
 - The host can delete a game; it is removed from the server too.
 - Games are deleted after 60 days without activity.
 
@@ -45,6 +46,9 @@ Set `ADMIN_KEY` (a long random string) as an environment variable on the host. T
 | --- | --- |
 | `PUT /api/games/CODE` body `{game}` | first call creates the game and returns `hostKey`; later calls need `x-vl-key` (host or scorer) |
 | `DELETE /api/games/CODE` | host |
+| `POST /api/games/CODE/claims` body `{playerId,label}` | anyone with the code; returns a private `claimId` |
+| `GET /api/games/CODE/claims/ID` | the joiner (needs the `claimId`); returns status and, once approved, the scorer token |
+| `GET /api/games/CODE/claims`, `POST .../claims/ID/approve`, `POST .../claims/ID/deny` | host |
 | `GET /api/games/CODE` | anyone with the code |
 | `GET /api/games/CODE/stream` | anyone with the code (live updates) |
 | `POST /api/games/CODE/scorers` body `{playerId,label,group?}` | host, returns a scorer `token` |

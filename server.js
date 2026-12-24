@@ -181,13 +181,58 @@ async function handleApi(req, res, url) {
     return send(res, 200, { rev: rec.rev, role });
   }
 
+  if (sub === 'claims') {
+    if (!rec) return send(res, 404, { error: 'no such game' });
+    rec.claims = rec.claims || {};
+    const cid = parts[4]; const action = parts[5];
+    const isHost = roleOf(rec, key) === 'host';
+    if (req.method === 'POST' && !cid) {
+      let body = {};
+      try { body = await readBody(req); } catch (e) { return send(res, 400, { error: e.message }); }
+      const pid = String(body.playerId || '');
+      if (!((rec.game.players || []).some((p) => p.id === pid))) return send(res, 400, { error: 'no such player' });
+      if (Object.keys(rec.claims).length >= 200) return send(res, 400, { error: 'too many requests' });
+      Object.keys(rec.claims).forEach((c) => { if (rec.claims[c].playerId === pid && rec.claims[c].status === 'pending') delete rec.claims[c]; });
+      const id = token();
+      rec.claims[id] = { playerId: pid, label: String(body.label || '').slice(0, 40), status: 'pending', created: Date.now() };
+      saveSoon();
+      return send(res, 200, { claimId: id });
+    }
+    if (req.method === 'GET' && !cid) {
+      if (!isHost) return send(res, 403, { error: 'host only' });
+      return send(res, 200, { claims: Object.keys(rec.claims).map((c) => ({ id: c, playerId: rec.claims[c].playerId, label: rec.claims[c].label, status: rec.claims[c].status, created: rec.claims[c].created })) });
+    }
+    if (req.method === 'GET' && cid) {
+      const c = rec.claims[cid];
+      if (!c) return send(res, 404, { error: 'no such request' });
+      return send(res, 200, { status: c.status, token: c.status === 'approved' ? c.token : undefined, group: c.group == null ? null : c.group });
+    }
+    if (req.method === 'POST' && cid && (action === 'approve' || action === 'deny')) {
+      if (!isHost) return send(res, 403, { error: 'host only' });
+      const c = rec.claims[cid];
+      if (!c) return send(res, 404, { error: 'no such request' });
+      if (action === 'deny') { c.status = 'denied'; saveSoon(); return send(res, 200, { ok: true }); }
+      if (c.status !== 'approved') {
+        if (Object.keys(rec.scorers).length >= 100) return send(res, 400, { error: 'too many scorers' });
+        const p = (rec.game.players || []).find((x) => x.id === c.playerId);
+        const group = rec.game.tournament && p && p.group != null ? Number(p.group) : null;
+        const t = token();
+        rec.scorers[t] = { playerId: c.playerId, label: c.label, group, created: Date.now() };
+        c.status = 'approved'; c.token = t; c.group = group;
+        saveSoon();
+      }
+      return send(res, 200, { ok: true });
+    }
+    return send(res, 405, { error: 'method not allowed' });
+  }
+
   if (sub === 'scorers') {
     if (!rec) return send(res, 404, { error: 'no such game' });
     if (roleOf(rec, key) !== 'host') return send(res, 403, { error: 'host only' });
     if (req.method === 'POST') {
       let body = {};
       try { body = await readBody(req); } catch (e) { return send(res, 400, { error: e.message }); }
-      if (Object.keys(rec.scorers).length >= 20) return send(res, 400, { error: 'too many scorers' });
+      if (Object.keys(rec.scorers).length >= 100) return send(res, 400, { error: 'too many scorers' });
       const t = token();
       rec.scorers[t] = { playerId: String(body.playerId || ''), label: String(body.label || '').slice(0, 40), group: body.group == null || body.group === '' ? null : Number(body.group), created: Date.now() };
       saveSoon();

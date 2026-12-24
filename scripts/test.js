@@ -55,5 +55,22 @@ server.listen(0, async () => {
   assert.equal((await j('DELETE', '/api/games/TRN001', null, g1tok)).s, 403, 'scorer cannot delete');
   assert.equal((await j('DELETE', '/api/games/TRN001', null, hk2)).s, 200);
   assert.equal((await j('GET', '/api/games/TRN001')).s, 404, 'deleted game is gone');
+  // --- join requests ---
+  const cg = { id: 'g3', joinCode: 'CLM001', tournament: true, round: 1, players: [{ id: 'a', group: 1 }, { id: 'b', group: 2 }], scores: { a: {}, b: {} }, type: 'stableford' };
+  r = await j('PUT', '/api/games/CLM001', { game: cg }); const hk3 = r.j.hostKey;
+  r = await j('POST', '/api/games/CLM001/claims', { playerId: 'zzz' }); assert.equal(r.s, 400, 'unknown player');
+  r = await j('POST', '/api/games/CLM001/claims', { playerId: 'b', label: 'Bea' }); assert.equal(r.s, 200); const claimId = r.j.claimId;
+  assert.equal((await j('GET', '/api/games/CLM001/claims')).s, 403, 'only host lists requests');
+  r = await j('GET', '/api/games/CLM001/claims', null, hk3); assert.equal(r.j.claims.length, 1); assert.equal(r.j.claims[0].status, 'pending');
+  r = await j('GET', '/api/games/CLM001/claims/' + claimId); assert.equal(r.j.status, 'pending'); assert.equal(r.j.token, undefined);
+  assert.equal((await j('POST', '/api/games/CLM001/claims/' + claimId + '/approve', {})).s, 403, 'viewer cannot approve');
+  assert.equal((await j('POST', '/api/games/CLM001/claims/' + claimId + '/approve', {}, hk3)).s, 200);
+  r = await j('GET', '/api/games/CLM001/claims/' + claimId); assert.equal(r.j.status, 'approved'); assert(r.j.token); assert.equal(r.j.group, 2);
+  const btok = r.j.token;
+  r = await j('PUT', '/api/games/CLM001', { game: { ...cg, scores: { a: { 1: 3 }, b: { 1: 4 } } } }, btok); assert.equal(r.s, 200);
+  r = await j('GET', '/api/games/CLM001'); assert.equal(r.j.game.scores.b[1], 4); assert.equal(r.j.game.scores.a[1], undefined, 'approved scorer limited to their group');
+  r = await j('POST', '/api/games/CLM001/claims', { playerId: 'a', label: 'Al' }); const c2 = r.j.claimId;
+  await j('POST', '/api/games/CLM001/claims/' + c2 + '/deny', {}, hk3);
+  r = await j('GET', '/api/games/CLM001/claims/' + c2); assert.equal(r.j.status, 'denied'); assert.equal(r.j.token, undefined);
   ctl.abort(); console.log('all backend checks passed, stream events:', events.length); process.exit(0);
 });

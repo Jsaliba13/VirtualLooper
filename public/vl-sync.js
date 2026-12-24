@@ -19,6 +19,9 @@
   function snapOf(game) {
     return { exists: !!game, data: function () { return { json: JSON.stringify(game) }; } };
   }
+  var CLAIMS = 'vl.claims';
+  function loadClaims() { try { return JSON.parse(localStorage.getItem(CLAIMS) || '{}'); } catch (e) { return {}; } }
+  function saveClaim(code, id) { var k = loadClaims(); k[code] = id; try { localStorage.setItem(CLAIMS, JSON.stringify(k)); } catch (e) { /* storage blocked */ } }
   window.VLBackend = {
     kind: 'vl-backend',
     supportsScorers: true,
@@ -60,6 +63,24 @@
       code = String(code).toUpperCase();
       return api('DELETE', '/api/games/' + code, null, keyFor(code));
     },
+    // joiner: ask the host for scoring access as a player already in the game
+    requestScoring: function (code, playerId, label) {
+      code = code.toUpperCase();
+      return api('POST', '/api/games/' + code + '/claims', { playerId: playerId, label: label }).then(function (j) { saveClaim(code, j.claimId); return j; });
+    },
+    claimStatus: function (code) {
+      code = code.toUpperCase();
+      var id = loadClaims()[code];
+      if (!id) return Promise.resolve({ status: 'waiting' }); // claim id not saved yet (request still in flight)
+      return api('GET', '/api/games/' + code + '/claims/' + id).then(function (j) {
+        if (j.status === 'approved' && j.token) saveKey(code, j.token);
+        return j;
+      }, function (e) { if (e.status === 404) return { status: 'none' }; throw e; });
+    },
+    // host: see and answer requests
+    listClaims: function (code) { code = code.toUpperCase(); return api('GET', '/api/games/' + code + '/claims', null, keyFor(code)); },
+    approveClaim: function (code, id) { code = code.toUpperCase(); return api('POST', '/api/games/' + code + '/claims/' + id + '/approve', {}, keyFor(code)); },
+    denyClaim: function (code, id) { code = code.toUpperCase(); return api('POST', '/api/games/' + code + '/claims/' + id + '/deny', {}, keyFor(code)); },
     useKey: function (code, tok) { saveKey(code.toUpperCase(), tok); },
     hasKey: function (code) { return !!keyFor(code.toUpperCase()); },
     origin: location.origin
