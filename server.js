@@ -291,11 +291,14 @@ async function handleAdmin(req, res, url) {
   return send(res, 404, { error: 'not found' });
 }
 
+const accounts = require('./accounts.js')({ DATA_DIR, send, readBody });
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     if (url.pathname === '/healthz') return send(res, 200, { ok: true, games: Object.keys(games).length });
     if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) return await handleAdmin(req, res, url);
+    if (/^\/api\/(auth|me|friends)(\/|$)/.test(url.pathname)) return await accounts.handle(req, res, url);
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
     return serveStatic(req, res, decodeURIComponent(url.pathname));
   } catch (e) {

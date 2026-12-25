@@ -72,5 +72,39 @@ server.listen(0, async () => {
   r = await j('POST', '/api/games/CLM001/claims', { playerId: 'a', label: 'Al' }); const c2 = r.j.claimId;
   await j('POST', '/api/games/CLM001/claims/' + c2 + '/deny', {}, hk3);
   r = await j('GET', '/api/games/CLM001/claims/' + c2); assert.equal(r.j.status, 'denied'); assert.equal(r.j.token, undefined);
+  // --- accounts + friends ---
+  const sj = async (m, p, b, s) => { const r = await fetch(base + p, { method: m, headers: { 'Content-Type': 'application/json', ...(s ? { 'x-vl-session': s } : {}) }, body: b ? JSON.stringify(b) : undefined }); return { s: r.status, j: await r.json() }; };
+  assert.equal((await sj('POST', '/api/auth/signup', { email: 'bad', password: 'longenough', name: 'X' })).s, 400);
+  assert.equal((await sj('POST', '/api/auth/signup', { email: 'a@x.com', password: 'short', name: 'X' })).s, 400);
+  let a = await sj('POST', '/api/auth/signup', { email: 'Ann@Example.com', password: 'password1', name: 'Ann Lee' }); assert.equal(a.s, 200); const annS = a.j.session; const annId = a.j.user.id;
+  assert.equal((await sj('POST', '/api/auth/signup', { email: 'ann@example.com', password: 'password1', name: 'Dup' })).s, 409);
+  let b2 = await sj('POST', '/api/auth/signup', { email: 'bob@example.com', password: 'password2', name: 'Bob Ray' }); const bobS = b2.j.session; const bobId = b2.j.user.id;
+  assert.equal((await sj('POST', '/api/auth/login', { email: 'ann@example.com', password: 'nope' })).s, 401);
+  a = await sj('POST', '/api/auth/login', { email: 'ann@example.com', password: 'password1' }); assert.equal(a.s, 200);
+  assert.equal((await sj('GET', '/api/me')).s, 401);
+  assert.equal((await sj('GET', '/api/me', null, annS)).j.user.email, 'ann@example.com');
+  // data follows the account
+  await sj('PUT', '/api/me/data', { json: JSON.stringify({ profile: { name: 'Ann Lee', avatar: 'x', handicap: '7.2' }, bag: 1 }) }, annS);
+  assert.equal(JSON.parse((await sj('GET', '/api/me/data', null, a.j.session)).j.json).bag, 1, 'data loads on another device');
+  // search
+  let sr = await sj('GET', '/api/friends/search?q=bob', null, annS); assert.equal(sr.j.results.length, 1); assert.equal(sr.j.results[0].email, undefined);
+  sr = await sj('GET', '/api/friends/search?q=BOB@example.com', null, annS); assert.equal(sr.j.results.length, 1, 'exact email finds');
+  assert.equal((await sj('GET', '/api/friends/search?q=bob%40exam', null, annS)).j.results.length, 0, 'partial email does not');
+  assert.equal((await sj('GET', '/api/friends/search?q=ann', null, annS)).j.results.length, 0, 'not yourself');
+  await sj('POST', '/api/me/settings', { discoverable: false }, bobS);
+  assert.equal((await sj('GET', '/api/friends/search?q=bob', null, annS)).j.results.length, 0, 'hidden when not discoverable');
+  await sj('POST', '/api/me/settings', { discoverable: true }, bobS);
+  // suggestions by co-player name
+  assert.equal((await sj('POST', '/api/friends/suggest', { names: ['bob ray', 'Nobody'] }, annS)).j.suggestions[0].id, bobId);
+  // request, accept
+  assert.equal((await sj('POST', '/api/friends/request', { userId: bobId }, annS)).j.status, 'sent');
+  assert.equal((await sj('GET', '/api/friends', null, bobS)).j.incoming[0].id, annId);
+  assert.equal((await sj('POST', '/api/friends/respond', { userId: annId, accept: true }, bobS)).j.status, 'friend');
+  const fl = (await sj('GET', '/api/friends', null, annS)).j; assert.equal(fl.friends[0].id, bobId); assert.equal(fl.friends[0].name, 'Bob Ray');
+  assert.equal((await sj('GET', '/api/friends', null, bobS)).j.friends[0].handicap, '7.2', 'friends see each other\'s handicap');
+  await sj('POST', '/api/friends/remove', { userId: bobId }, annS);
+  assert.equal((await sj('GET', '/api/friends', null, bobS)).j.friends.length, 0, 'removed both ways');
+  await sj('POST', '/api/auth/logout', {}, annS);
+  assert.equal((await sj('GET', '/api/me', null, annS)).s, 401, 'logged out');
   ctl.abort(); console.log('all backend checks passed, stream events:', events.length); process.exit(0);
 });

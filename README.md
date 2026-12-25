@@ -28,6 +28,16 @@ Keep building in the Claude artifact. When you want the new version live for you
 
 Set `ADMIN_KEY` (a long random string) as an environment variable on the host. The upload is saved in `DATA_DIR`, so it survives restarts and redeploys. Saved games are untouched.
 
+## Accounts and friends
+
+- Players can create an account with an email and password (Settings, or the first screen on a new phone). Passwords are stored as salted scrypt hashes. There is no email check, so anyone can type an email that is not theirs.
+- Signing in on any device loads the same profile, bag, home course, friends and games.
+- Friend search finds people by name, or by their full email address. Each person can switch off "Let people find me" in Settings.
+- Suggested friends are people who play in your games or are friends of your friends.
+- Friend requests are sent and answered in Settings. Friends share their name and handicap, and are added to Golf Friends automatically.
+- Account data is saved in `DATA_DIR/accounts.json`. Back it up with the rest of `DATA_DIR`.
+- Not included: password reset, email verification, deleting an account. Sign-in attempts are rate limited.
+
 ## How access works
 
 - Anyone with the join code can read a game. Join codes are random 6-character codes; treat them like a private link.
@@ -54,4 +64,4 @@ Set `ADMIN_KEY` (a long random string) as an environment variable on the host. T
 | `POST /api/games/CODE/scorers` body `{playerId,label,group?}` | host, returns a scorer `token` |
 | `DELETE /api/games/CODE/scorers/TOKEN` | host |
 
-Not included yet: accounts and sign-in, rate limiting, GHIN lookup, push notifications.
+Not included yet: password reset, email verification, GHIN lookup, push notifications.
