@@ -5601,6 +5601,101 @@ function TournamentRoundCard({ game, updateGame, canEdit }) {
   );
 }
 
+async function swLookupHoles(name, n) {
+  const sample = await claude.use('sample');
+  if (!sample) return null;
+  const r = await sample.json('Find the official hole-by-hole scorecard for the golf course "' + name + '". Use the middle (white or combo) tees and the men\'s handicap ranking. Reply with ONLY JSON like {"course":"name","tees":"White","source":"https://...","holes":[{"hole":1,"par":4,"hcp":7,"yards":385}]} with one entry for each of the 18 holes. "hcp" is the hole handicap ranking, 1 (hardest) to 18 (easiest). If you cannot find real numbers for every hole, reply {"error":"not found"} and do not guess.', { webSearch: true, modelTier: 'default' });
+  if (!r || r.error || !Array.isArray(r.holes) || r.holes.length < Math.min(n, 9)) return null;
+  const hs = r.holes.slice(0, n).map((h) => ({ par: Number(h.par), hcp: Number(h.hcp), yards: Number(h.yards) || 0 }));
+  if (hs.length < n || hs.some((h) => !(h.par >= 3 && h.par <= 6))) return null;
+  if (hs.length < 18) { hs.slice().sort((a, b) => a.hcp - b.hcp).forEach((h, k) => { h.hcp = k + 1; }); }
+  const seen = hs.map((h) => h.hcp);
+  if (seen.some((s, i) => !(s >= 1 && s <= hs.length) || seen.indexOf(s) !== i)) return null;
+  return { holes: hs, tees: String(r.tees || '') };
+}
+
+function CourseHolesButton({ game, updateGame }) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState([]);
+  const [cname, setCname] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [src, setSrc] = useState('');
+  if (game.spectating || game.scorer) return null;
+  function openIt() { setDraft(game.holes.map((h) => ({ ...h }))); setCname(game.courseName || ''); setMsg(''); setSrc(''); setOpen(true); }
+  function setF(i, k, v) { setDraft(draft.map((h, j) => (j === i ? { ...h, [k]: v } : h))); }
+  const n = draft.length;
+  const sis = draft.map((h) => Number(h.strokeIndex));
+  const dup = sis.some((s, i) => !(s >= 1 && s <= n) || sis.indexOf(s) !== i);
+  const totalPar = draft.reduce((a, h) => a + (Number(h.par) || 0), 0);
+  const totalYds = draft.reduce((a, h) => a + (Number(h.yardage) || 0), 0);
+  async function lookup() {
+    if (!cname.trim()) { setMsg('Type the course name first.'); return; }
+    setBusy(true); setMsg('Searching for the scorecard...'); setSrc('');
+    try {
+      const sample = await claude.use('sample');
+      if (!sample) { setMsg('Course lookup is not available here. Enter the numbers by hand.'); return; }
+      const r = await sample.json('Find the official hole-by-hole scorecard for the golf course "' + cname.trim() + '". Use the middle (white or combo) tees and the men\'s handicap ranking. Reply with ONLY JSON like {"course":"name","tees":"White","source":"https://...","holes":[{"hole":1,"par":4,"hcp":7,"yards":385}]} with one entry for each of the 18 holes. "hcp" is the hole handicap ranking, 1 (hardest) to 18 (easiest). If you cannot find real numbers for every hole, reply {"error":"not found"} and do not guess.', { webSearch: true, modelTier: 'default' });
+      if (!r || r.error || !Array.isArray(r.holes) || r.holes.length < Math.min(n, 9)) { setMsg('Could not find a reliable scorecard for that course. Enter the numbers by hand.'); return; }
+      let hs = r.holes.slice(0, n).map((h, i) => ({ par: Number(h.par), hcp: Number(h.hcp), yards: Number(h.yards) || 0, i }));
+      if (hs.some((h) => !(h.par >= 3 && h.par <= 6))) { setMsg('The scorecard I found looked wrong. Enter the numbers by hand.'); return; }
+      if (hs.length < 18) { const order = hs.slice().sort((a, b) => a.hcp - b.hcp); order.forEach((h, k) => { h.hcp = k + 1; }); }
+      const seen = hs.map((h) => h.hcp);
+      if (seen.some((s, i) => !(s >= 1 && s <= hs.length) || seen.indexOf(s) !== i)) { setMsg('The handicap rankings I found were not valid. Enter the numbers by hand.'); return; }
+      setDraft(draft.map((h, i) => ({ ...h, par: hs[i].par, strokeIndex: hs[i].hcp, yardage: hs[i].yards || h.yardage })));
+      if (r.course) setCname(String(r.course));
+      setSrc(String(r.source || '').indexOf('https://') === 0 ? String(r.source) : '');
+      setMsg('Filled in from the web' + (r.tees ? ' (' + r.tees + ' tees)' : '') + '. Check it against the real scorecard, then Save.');
+    } catch (e) { setMsg(e && e.code === 'not_granted' ? 'Course lookup needs your permission to use Claude.' : 'Lookup failed. Enter the numbers by hand.'); } finally { setBusy(false); }
+  }
+  function save() {
+    if (dup) return;
+    updateGame({ ...game, holesSource: 'manual', courseName: cname.trim() || game.courseName, holes: draft.map((h) => ({ ...h, par: Number(h.par), yardage: Number(h.yardage) || 0, strokeIndex: Number(h.strokeIndex) })) });
+    setOpen(false);
+  }
+  const inp = { background: '#0E120C', border: '1px solid ' + COLORS.border, color: COLORS.text };
+  return (
+    <>
+      <Btn variant="ghost" onClick={openIt} className="w-full mt-2.5 py-3">Edit course: par, HCP and yards</Btn>
+      {game.holesSource === 'looking' && <p className="text-[11px] mt-1" style={{ color: COLORS.textFaint }}>Looking up the real scorecard for this course...</p>}
+      {game.holesSource === 'web' && <p className="text-[11px] mt-1" style={{ color: COLORS.textFaint }}>Par and HCP were pulled from the web{game.holesNote ? ' (' + game.holesNote + ' tees)' : ''}. Check them against the scorecard.</p>}
+      {game.holesSource === 'placeholder' && <p className="text-[11px] mt-1" style={{ color: COLORS.gold }}>Could not find this course online, so par and HCP are placeholders. Tap above to enter them.</p>}
+      {open && (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center p-3" style={{ background: 'rgba(0,0,0,0.8)' }}>
+          <div className="w-full max-w-[400px] max-h-[92%] overflow-y-auto rounded-3xl p-4" style={{ background: COLORS.card2, border: '1px solid ' + COLORS.border }}>
+            <div className="flex items-center justify-between">
+              <Display className="text-[20px]" style={{ color: COLORS.text }}>Course scorecard</Display>
+              <button onClick={() => setOpen(false)}><X size={18} style={{ color: COLORS.textFaint }} /></button>
+            </div>
+            <div className="flex gap-2 mt-2.5">
+              <input value={cname} onChange={(e) => setCname(e.target.value)} placeholder="Course name" className="flex-1 rounded-lg px-3 py-2 text-[13px] outline-none" style={inp} />
+              <button onClick={lookup} disabled={busy} className="px-3 py-2 rounded-lg text-[12px] font-semibold" style={{ background: COLORS.emerald, color: '#06130D', opacity: busy ? 0.6 : 1 }}>{busy ? '...' : 'Look up'}</button>
+            </div>
+            {msg && <p className="text-[11px] mt-1.5" style={{ color: COLORS.textDim }}>{msg}{src && <> <a href={src} target="_blank" rel="noreferrer" style={{ color: COLORS.emerald }}>Source</a></>}</p>}
+            <div className="grid grid-cols-4 gap-1.5 mt-3 text-[11px]" style={{ color: COLORS.textFaint }}>
+              <span>Hole</span><span>Par</span><span>HCP</span><span>Yards</span>
+            </div>
+            {draft.map((h, i) => (
+              <div key={h.number} className="grid grid-cols-4 gap-1.5 mt-1.5 items-center">
+                <span className="text-[13px]" style={{ color: COLORS.text }}>{h.number}</span>
+                <input value={h.par} onChange={(e) => setF(i, 'par', e.target.value)} inputMode="numeric" className="rounded-lg px-2 py-1.5 text-[13px] text-center outline-none" style={inp} />
+                <input value={h.strokeIndex} onChange={(e) => setF(i, 'strokeIndex', e.target.value)} inputMode="numeric" className="rounded-lg px-2 py-1.5 text-[13px] text-center outline-none" style={{ ...inp, borderColor: sis.filter((s) => s === Number(h.strokeIndex)).length > 1 || !(Number(h.strokeIndex) >= 1 && Number(h.strokeIndex) <= n) ? COLORS.neg : COLORS.border }} />
+                <input value={h.yardage} onChange={(e) => setF(i, 'yardage', e.target.value)} inputMode="numeric" className="rounded-lg px-2 py-1.5 text-[13px] text-center outline-none" style={inp} />
+              </div>
+            ))}
+            <div className="text-[12px] mt-3" style={{ color: COLORS.textDim }}>Par {totalPar} \u00b7 {totalYds} yards</div>
+            {dup && <p className="text-[11px] mt-1" style={{ color: COLORS.neg }}>Each hole needs its own HCP number from 1 to {n}, with no repeats. HCP decides where handicap strokes go.</p>}
+            <div className="flex gap-2 mt-3">
+              <Btn onClick={save} disabled={dup} className="flex-1 py-2.5">Save</Btn>
+              <Btn variant="ghost" onClick={() => setOpen(false)} className="py-2.5">Cancel</Btn>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function ManagePlayersModal({ game, updateGame, onClose }) {
   const [newName, setNewName] = useState('');
   function addPlayer() {
@@ -6185,6 +6280,7 @@ function ActiveGame({ game, updateGame, onFinish, onLeave }) {
       <Btn variant="gold" disabled={!!game.spectating} onClick={() => setScoringHole(nextIncompleteHole(scoreGame))} className="w-full mt-4 py-3">
         <ClipboardList size={15} /> Enter Scores on Scorecard
       </Btn>
+      <CourseHolesButton game={game} updateGame={updateGame} />
       {game.status !== 'finished' && (
         <Btn variant="danger" disabled={!!(game.spectating || game.scorer)} onClick={onFinish} className="w-full mt-2.5 py-3">
           <Flag size={15} /> Finish Round
@@ -6239,8 +6335,67 @@ function GamesTab({ games, setGames, activeGameId, setActiveGameId, friends, set
   }
   const activeGame = games.find((g) => g.id === activeGameId);
 
-  function updateGame(next) { setGames(games.map((g) => (g.id === next.id ? next : g))); }
-  function createGame(g) { setGames([g, ...games]); setActiveGameId(g.id); setView('active'); }
+  const normName = (n) => String(n || '').trim().toLowerCase();
+  function updateGame(next) {
+    const prev = games.find((g) => g.id === next.id);
+    let out = games.map((g) => (g.id === next.id ? next : g));
+    if (prev && next.linkId && prev.scores !== next.scores) {
+      const changes = [];
+      next.players.forEach((p) => {
+        const nr = (next.scores || {})[p.id] || {}; const pr = (prev.scores || {})[p.id] || {};
+        Object.keys(nr).forEach((h) => { if (nr[h] !== pr[h]) changes.push({ name: normName(p.name), hole: h, val: nr[h] }); });
+        Object.keys(pr).forEach((h) => { if (!(h in nr)) changes.push({ name: normName(p.name), hole: h, val: null }); });
+      });
+      if (changes.length) {
+        out = out.map((g) => {
+          if (g.id === next.id || g.linkId !== next.linkId || g.spectating) return g;
+          const sc = { ...(g.scores || {}) }; let touched = false;
+          g.players.forEach((p) => {
+            const mine = changes.filter((c) => c.name === normName(p.name));
+            if (!mine.length) return;
+            const row = { ...(sc[p.id] || {}) };
+            mine.forEach((c) => { row[c.hole] = c.val; });
+            sc[p.id] = row; touched = true;
+          });
+          return touched ? { ...g, scores: sc } : g;
+        });
+      }
+    }
+    setGames(out);
+  }
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkSel, setLinkSel] = useState([]);
+  function doLink() {
+    const lid = 'L' + Date.now();
+    const merged = {};
+    games.filter((g) => linkSel.includes(g.id)).forEach((g) => g.players.forEach((p) => {
+      const k = normName(p.name); const row = (g.scores || {})[p.id] || {};
+      merged[k] = merged[k] || {};
+      Object.keys(row).forEach((h) => { if (row[h] != null && merged[k][h] == null) merged[k][h] = row[h]; });
+    }));
+    setGames(games.map((g) => {
+      if (!linkSel.includes(g.id)) return g;
+      const sc = { ...(g.scores || {}) };
+      g.players.forEach((p) => { const m = merged[normName(p.name)]; if (m) sc[p.id] = { ...(sc[p.id] || {}), ...m }; });
+      return { ...g, linkId: lid, scores: sc };
+    }));
+    setLinkOpen(false); setLinkSel([]);
+  }
+  function unlinkGame(id) { setGames(games.map((g) => (g.id === id ? { ...g, linkId: undefined } : g))); }
+  function createGame(g) {
+    const auto = !!(g.courseName && g.courseName.trim() && typeof claude !== 'undefined');
+    setGames([auto ? { ...g, holesSource: 'looking' } : g, ...games]); setActiveGameId(g.id); setView('active');
+    if (!auto) return;
+    const id = g.id;
+    const fail = () => setGames((prev) => prev.map((x) => (x.id === id && x.holesSource === 'looking' ? { ...x, holesSource: 'placeholder' } : x)));
+    swLookupHoles(g.courseName.trim(), g.holes.length).then((r) => {
+      if (!r) { fail(); return; }
+      setGames((prev) => prev.map((x) => {
+        if (x.id !== id || x.holesSource !== 'looking') return x;
+        return { ...x, holesSource: 'web', holesNote: r.tees, holes: x.holes.map((h, i) => ({ ...h, par: r.holes[i].par, strokeIndex: r.holes[i].hcp, yardage: r.holes[i].yards || h.yardage })) };
+      }));
+    }, fail);
+  }
   function openGame(id) { setActiveGameId(id); setView('active'); }
   const WATCH_FAIL = 'No live game found for that code. Check the code with the host. The host\'s phone needs to have the game open on this site with Live sync on.';
   async function watchByCode() {
@@ -6350,6 +6505,7 @@ function GamesTab({ games, setGames, activeGameId, setActiveGameId, friends, set
                 </div>
               </div>
               <div className="flex items-center gap-2">
+                {g.linkId && <Pill tone="gold">linked</Pill>}
                 <Pill tone={g.status === 'finished' ? 'default' : g.status === 'scheduled' ? 'gold' : 'emerald'}>{g.spectating ? 'watching' : g.status}</Pill>
                 <button onClick={(e) => { e.stopPropagation(); setDelId(g.id); }} aria-label="Delete game"><Trash2 size={15} style={{ color: COLORS.textFaint }} /></button>
               </div>
@@ -6357,6 +6513,48 @@ function GamesTab({ games, setGames, activeGameId, setActiveGameId, friends, set
           );
         })}
       </div>
+
+      {(() => {
+        const el = games.filter((g) => g.status !== 'finished' && !g.spectating && !g.scorer);
+        if (el.length < 2) return null;
+        const label = (g) => gameViews(g).map((v) => v.label).join(' + ') + (g.courseName ? ' \u00b7 ' + g.courseName : '');
+        return (
+          <Card className="p-3.5 mt-2">
+            <button onClick={() => { setLinkOpen(!linkOpen); setLinkSel([]); }} className="w-full flex items-center justify-between">
+              <span className="text-[13px]" style={{ color: COLORS.text }}>Link scorecards</span>
+              <span className="text-[12px]" style={{ color: COLORS.emerald }}>{linkOpen ? 'Close' : 'Set up'}</span>
+            </button>
+            {!linkOpen && <p className="text-[11px] mt-1" style={{ color: COLORS.textFaint }}>Playing more than one game at once? Link them and enter each score one time. Players are matched by name.</p>}
+            {linkOpen && (
+              <div className="mt-3">
+                <div className="text-[11px] mb-1" style={{ color: COLORS.textFaint }}>Pick the games to link (2 or more)</div>
+                {el.map((g) => {
+                  const on = linkSel.includes(g.id);
+                  return (
+                    <button key={g.id} onClick={() => setLinkSel(on ? linkSel.filter((x) => x !== g.id) : linkSel.concat([g.id]))} className="w-full flex items-center justify-between py-1.5">
+                      <span className="text-[13px] text-left" style={{ color: COLORS.text }}>{label(g)}{g.linkId ? ' (already linked)' : ''}</span>
+                      <span className="w-5 h-5 rounded-md border flex-shrink-0" style={{ borderColor: COLORS.border, background: on ? COLORS.emerald : 'transparent' }} />
+                    </button>
+                  );
+                })}
+                <Btn onClick={doLink} disabled={linkSel.length < 2} className="w-full mt-2 py-2.5">Link {linkSel.length} games</Btn>
+                <p className="text-[11px] mt-1.5" style={{ color: COLORS.textFaint }}>Scores already entered are combined, then any score you enter in one linked game fills in the others for the same player.</p>
+                {el.some((g) => g.linkId) && (
+                  <div className="mt-3 pt-2 border-t" style={{ borderColor: COLORS.border }}>
+                    <div className="text-[11px] mb-1" style={{ color: COLORS.textFaint }}>Linked now</div>
+                    {el.filter((g) => g.linkId).map((g) => (
+                      <div key={g.id} className="flex items-center justify-between py-1">
+                        <span className="text-[12px]" style={{ color: COLORS.textDim }}>{label(g)}</span>
+                        <button onClick={() => unlinkGame(g.id)} className="text-[11px]" style={{ color: COLORS.neg }}>Unlink</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </Card>
+        );
+      })()}
 
       <SectionLabel>Past Games</SectionLabel>
       {games.filter((g) => g.status === 'finished').length === 0 && <p className="text-[12px]" style={{ color: COLORS.textFaint }}>Finished games show up here so you can look back at the scores.</p>}
@@ -6800,6 +6998,178 @@ function SwingTabOld() {
   );
 }
 
+/* ===== components/settings/AccountPanel.jsx ===== */
+function AccountPanel({ profile, friends, setFriends, games, onAuthChange, compact }) {
+  const AC = typeof window !== 'undefined' && window.VLBackend && window.VLBackend.account;
+  const [signed, setSigned] = useState(!!(AC && AC.signedIn()));
+  const [mode, setMode] = useState('signup');
+  const [email, setEmail] = useState('');
+  const [pw, setPw] = useState('');
+  const [nm, setNm] = useState(profile.name || '');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [meU, setMeU] = useState(null);
+  const [fr, setFr] = useState({ friends: [], incoming: [], outgoing: [] });
+  const [q, setQ] = useState('');
+  const [res, setRes] = useState(null);
+  const [sugg, setSugg] = useState([]);
+  const inp = { background: '#0E120C', border: '1px solid ' + COLORS.border, color: COLORS.text };
+
+  function refresh() { if (AC && AC.signedIn()) AC.friends().then(setFr, () => {}); }
+  function loadSugg() {
+    if (!AC || !AC.signedIn()) return;
+    const mine = String(profile.name || '').trim().toLowerCase();
+    const names = Array.from(new Set((games || []).reduce((a, g) => a.concat(g.players.map((p) => p.name)), []).concat((friends || []).map((f) => f.name)))).filter((n) => n && String(n).trim().toLowerCase() !== mine);
+    AC.suggest(names).then(setSugg, () => {});
+  }
+  useEffect(() => {
+    if (!signed || !AC) return undefined;
+    AC.me().then(setMeU, () => { setSigned(false); });
+    refresh(); loadSugg();
+    const iv = setInterval(refresh, 15000);
+    return () => clearInterval(iv);
+  }, [signed]);
+  useEffect(() => {
+    if (!fr.friends.length) return;
+    const have = new Set(friends.map((f) => f.uid).filter(Boolean));
+    const add = fr.friends.filter((f) => !have.has(f.id));
+    if (add.length) setFriends(friends.concat(add.map((f) => ({ friendKey: 'u' + f.id, uid: f.id, name: f.name, handicap: f.handicap || '' }))));
+  }, [fr]);
+  useEffect(() => {
+    if (!signed || !AC) return undefined;
+    if (q.trim().length < 2) { setRes(null); return undefined; }
+    const t = setTimeout(() => { AC.search(q.trim()).then(setRes, () => setRes([])); }, 350);
+    return () => clearTimeout(t);
+  }, [q, signed]);
+
+  async function submit() {
+    setErr(''); setBusy(true);
+    try {
+      const u = mode === 'signup' ? await AC.signup(email, pw, nm) : await AC.login(email, pw);
+      setSigned(true); setPw(''); setMeU(u); onAuthChange();
+    } catch (e) { setErr(String((e && e.message) || e)); } finally { setBusy(false); }
+  }
+  function signOut() { AC.logout().then(() => { setSigned(false); setMeU(null); setFr({ friends: [], incoming: [], outgoing: [] }); onAuthChange(); }); }
+  function add(id) {
+    AC.request(id).then((r) => {
+      const st = r && r.status === 'friend' ? 'friend' : 'sent';
+      setRes((rs) => (rs ? rs.map((x) => (x.id === id ? { ...x, status: st } : x)) : rs));
+      setSugg((s) => s.filter((x) => x.id !== id));
+      refresh();
+    }, (e) => setErr(String((e && e.message) || e)));
+  }
+  function answer(id, ok) { AC.respond(id, ok).then(refresh, refresh); }
+  function unfriend(id) {
+    AC.remove(id).then(() => { setFriends(friends.filter((f) => f.uid !== id)); refresh(); }, () => {});
+  }
+
+  if (!AC) {
+    if (compact) return null;
+    return (
+      <>
+        <SectionLabel>Friends &amp; Email Sign-in</SectionLabel>
+        <Card className='p-3.5'>
+          <p className='text-[12px]' style={{ color: COLORS.textDim }}>Email sign-in and friend requests work on your own hosted VirtualLooper address (the one that runs the backend). In Claude, your Claude sign-in already saves your profile.</p>
+        </Card>
+      </>
+    );
+  }
+  if (!signed) {
+    return (
+      <>
+        {!compact && <SectionLabel>Friends &amp; Email Sign-in</SectionLabel>}
+        <Card className='p-3.5 space-y-2.5'>
+          <div className='text-[13px]' style={{ color: COLORS.text }}>{mode === 'signup' ? 'Create your account' : 'Sign in'}</div>
+          <p className='text-[11px]' style={{ color: COLORS.textFaint }}>Sign in on any phone or computer and your profile, bag, friends and games come with you. You can also find friends and send friend requests.</p>
+          {mode === 'signup' && <input value={nm} onChange={(e) => setNm(e.target.value)} placeholder='Your name' className='w-full rounded-lg px-3 py-2 text-[13px] outline-none' style={inp} />}
+          <input value={email} onChange={(e) => setEmail(e.target.value)} type='email' autoComplete='email' placeholder='Email' className='w-full rounded-lg px-3 py-2 text-[13px] outline-none' style={inp} />
+          <input value={pw} onChange={(e) => setPw(e.target.value)} type='password' autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} placeholder={mode === 'signup' ? 'Password (8 or more characters)' : 'Password'} className='w-full rounded-lg px-3 py-2 text-[13px] outline-none' style={inp} />
+          {err && <p className='text-[12px]' style={{ color: COLORS.neg }}>{err}</p>}
+          <Btn onClick={submit} disabled={busy || !email || !pw || (mode === 'signup' && !nm.trim())} className='w-full py-2.5'>{busy ? 'Please wait...' : mode === 'signup' ? 'Create account' : 'Sign in'}</Btn>
+          <button onClick={() => { setMode(mode === 'signup' ? 'login' : 'signup'); setErr(''); }} className='text-[12px]' style={{ color: COLORS.emerald }}>{mode === 'signup' ? 'Already have an account? Sign in' : 'New here? Create an account'}</button>
+        </Card>
+      </>
+    );
+  }
+  if (compact) return null;
+  const statusLabel = { friend: 'Friends', sent: 'Requested', received: 'Wants to be friends' };
+  return (
+    <>
+      <SectionLabel>Friends &amp; Email Sign-in</SectionLabel>
+      <Card className='p-3.5 space-y-2.5'>
+        <div className='flex items-center justify-between'>
+          <span className='text-[13px]' style={{ color: COLORS.text }}>{meU ? meU.email : 'Signed in'}</span>
+          <button onClick={signOut} className='text-[12px]' style={{ color: COLORS.neg }}>Sign out</button>
+        </div>
+        <Toggle checked={meU ? meU.discoverable : true} onChange={(v) => { setMeU(meU ? { ...meU, discoverable: v } : meU); AC.setSettings({ discoverable: v }).then(setMeU, () => {}); }} label='Let people find me by name or email' />
+        {err && <p className='text-[12px]' style={{ color: COLORS.neg }}>{err}</p>}
+      </Card>
+
+      {fr.incoming.length > 0 && (
+        <Card className='p-3.5 mt-2.5'>
+          <div className='text-[12px] mb-1.5' style={{ color: COLORS.goldLight }}>Friend requests</div>
+          {fr.incoming.map((p) => (
+            <div key={p.id} className='flex items-center justify-between py-1.5'>
+              <span className='text-[13px]' style={{ color: COLORS.text }}>{p.name}{p.handicap ? ' \u00b7 ' + p.handicap : ''}</span>
+              <div className='flex gap-1.5'>
+                <button onClick={() => answer(p.id, true)} className='px-2.5 py-1 rounded-lg text-[11px] font-semibold' style={{ background: COLORS.emerald, color: '#06130D' }}>Accept</button>
+                <button onClick={() => answer(p.id, false)} className='px-2.5 py-1 rounded-lg text-[11px]' style={{ border: '1px solid ' + COLORS.border, color: COLORS.textDim }}>Decline</button>
+              </div>
+            </div>
+          ))}
+        </Card>
+      )}
+
+      <Card className='p-3.5 mt-2.5'>
+        <div className='text-[12px] mb-1.5' style={{ color: COLORS.textFaint }}>Find friends by name or email</div>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder='Type a name, or a full email' className='w-full rounded-lg px-3 py-2 text-[13px] outline-none' style={inp} />
+        {res && res.length === 0 && <p className='text-[12px] mt-2' style={{ color: COLORS.textFaint }}>No one found. They need an account and must allow search. For email, type the whole address.</p>}
+        {res && res.map((p) => (
+          <div key={p.id} className='flex items-center justify-between py-1.5'>
+            <span className='text-[13px]' style={{ color: COLORS.text }}>{p.name}{p.handicap ? ' \u00b7 ' + p.handicap : ''}</span>
+            {p.status === 'none' ? <button onClick={() => add(p.id)} className='px-2.5 py-1 rounded-lg text-[11px] font-semibold' style={{ background: COLORS.emerald, color: '#06130D' }}>Add friend</button>
+              : p.status === 'received' ? <button onClick={() => add(p.id)} className='px-2.5 py-1 rounded-lg text-[11px] font-semibold' style={{ background: COLORS.emerald, color: '#06130D' }}>Accept</button>
+                : <span className='text-[11px]' style={{ color: COLORS.textFaint }}>{statusLabel[p.status]}</span>}
+          </div>
+        ))}
+        {sugg.length > 0 && (
+          <div className='mt-3 pt-2 border-t' style={{ borderColor: COLORS.border }}>
+            <div className='text-[12px] mb-1' style={{ color: COLORS.textFaint }}>Suggested friends</div>
+            {sugg.map((p) => (
+              <div key={p.id} className='flex items-center justify-between py-1.5'>
+                <div>
+                  <div className='text-[13px]' style={{ color: COLORS.text }}>{p.name}</div>
+                  <div className='text-[11px]' style={{ color: COLORS.textFaint }}>{p.reason}</div>
+                </div>
+                <button onClick={() => add(p.id)} className='px-2.5 py-1 rounded-lg text-[11px] font-semibold' style={{ background: COLORS.emerald, color: '#06130D' }}>Add friend</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {(fr.friends.length > 0 || fr.outgoing.length > 0) && (
+        <Card className='p-3.5 mt-2.5'>
+          {fr.friends.length > 0 && <div className='text-[12px] mb-1' style={{ color: COLORS.textFaint }}>Your friends on VirtualLooper ({fr.friends.length})</div>}
+          {fr.friends.map((p) => (
+            <div key={p.id} className='flex items-center justify-between py-1.5'>
+              <span className='text-[13px]' style={{ color: COLORS.text }}>{p.name}{p.handicap ? ' \u00b7 ' + p.handicap : ''}</span>
+              <button onClick={() => unfriend(p.id)} className='text-[11px]' style={{ color: COLORS.textFaint }}>Unfriend</button>
+            </div>
+          ))}
+          {fr.outgoing.length > 0 && <div className='text-[12px] mt-2 mb-1' style={{ color: COLORS.textFaint }}>Waiting for them to accept</div>}
+          {fr.outgoing.map((p) => (
+            <div key={p.id} className='flex items-center justify-between py-1.5'>
+              <span className='text-[13px]' style={{ color: COLORS.textDim }}>{p.name}</span>
+              <button onClick={() => unfriend(p.id)} className='text-[11px]' style={{ color: COLORS.textFaint }}>Cancel</button>
+            </div>
+          ))}
+        </Card>
+      )}
+    </>
+  );
+}
+
 /* ===== components/settings/SettingsTab.jsx ===== */
 
 
@@ -6808,7 +7178,7 @@ function SwingTabOld() {
 
 
 
-function SettingsTab({ home, profile, setProfile, friends, setFriends, notifPrefs, setNotifPrefs, history, onReopenGuide, onReset, onOpenHomeSearch }) {
+function SettingsTab({ home, profile, setProfile, friends, setFriends, notifPrefs, setNotifPrefs, history, onReopenGuide, onReset, onOpenHomeSearch, games, onAuthChange }) {
   const [fName, setFName] = useState(''); const [fHcp, setFHcp] = useState('');
 
   function addFriend() {
@@ -6816,7 +7186,12 @@ function SettingsTab({ home, profile, setProfile, friends, setFriends, notifPref
     setFriends([...friends, { friendKey: 'f' + Date.now(), name: fName.trim(), handicap: fHcp }]);
     setFName(''); setFHcp('');
   }
-  function removeFriend(key) { setFriends(friends.filter((f) => f.friendKey !== key)); }
+  function removeFriend(key) {
+    const rf = friends.find((f) => f.friendKey === key);
+    const AC = typeof window !== 'undefined' && window.VLBackend && window.VLBackend.account;
+    if (rf && rf.uid && AC && AC.signedIn()) { try { AC.remove(rf.uid).catch(() => {}); } catch (e) { /* ignore */ } }
+    setFriends(friends.filter((f) => f.friendKey !== key));
+  }
 
   const CANNED = [
     { name: 'Jamie Fox', earned: 340, lost: 210 },
@@ -6851,9 +7226,11 @@ function SettingsTab({ home, profile, setProfile, friends, setFriends, notifPref
       <SectionLabel>Account</SectionLabel>
       <Card className="p-3.5">
         <div className="text-[13px]" style={{ color: CLOUD.status === 'cloud' ? COLORS.emerald : COLORS.textDim }}>
-          {CLOUD.status === 'cloud' ? 'Signed in with your Claude account. Your profile, photo, bag, home course, friends and games are saved to it and load automatically next time.' : CLOUD.status === 'checking' ? 'Checking your sign-in...' : 'Not signed in. Your profile is saved on this device only. Open the app while signed in to Claude to save it to your account.'}
+          {CLOUD.status === 'cloud' ? (window.VLBackend && window.VLBackend.account ? 'Signed in with your email. ' : 'Signed in with your Claude account. ') + 'Your profile, photo, bag, home course, friends and games are saved to it and load automatically next time.' : CLOUD.status === 'checking' ? 'Checking your sign-in...' : 'Not signed in. Your profile is saved on this device only. Open the app while signed in to Claude to save it to your account.'}
         </div>
       </Card>
+
+      <AccountPanel profile={profile} friends={friends} setFriends={setFriends} games={games} onAuthChange={onAuthChange || (() => {})} />
 
       <SectionLabel>All-Time Results</SectionLabel>
       <Card className="p-3.5">
@@ -7064,19 +7441,28 @@ function App() {
 
   // account: profile, photo, bag, home course, friends and games follow your Claude sign-in
   const [cloudReady, setCloudReady] = useState(false);
+  const [authTick, setAuthTick] = useState(0);
   const [, setCloudTick] = useState(0);
   const cloudRef = React.useRef(null);
   useEffect(() => {
     let dead = false;
     (async () => {
       try {
-        if (typeof claude === 'undefined') { CLOUD.status = 'device'; return; }
-        const user = await claude.use('user');
-        const cdb = await claude.use('db');
-        if (!user || !cdb || !user.id) { CLOUD.status = 'device'; return; }
-        const uid = await user.id();
-        if (!uid) { CLOUD.status = 'device'; return; }
-        const ref = cdb.doc('data/users/' + uid + '/main');
+        if (authTick > 0) { cloudRef.current = null; setCloudReady(false); }
+        let ref;
+        const AC = window.VLBackend && window.VLBackend.account;
+        if (AC) {
+          if (!AC.signedIn()) { CLOUD.status = 'device'; return; }
+          ref = AC.doc();
+        } else {
+          if (typeof claude === 'undefined') { CLOUD.status = 'device'; return; }
+          const user = await claude.use('user');
+          const cdb = await claude.use('db');
+          if (!user || !cdb || !user.id) { CLOUD.status = 'device'; return; }
+          const uid = await user.id();
+          if (!uid) { CLOUD.status = 'device'; return; }
+          ref = cdb.doc('data/users/' + uid + '/main');
+        }
         const snap = await ref.get();
         if (dead) return;
         if (snap.exists) {
@@ -7093,7 +7479,7 @@ function App() {
       } catch (e) { CLOUD.status = 'device'; } finally { if (!dead) setCloudTick((n) => n + 1); }
     })();
     return () => { dead = true; };
-  }, []);
+  }, [authTick]);
   useEffect(() => {
     if (!cloudReady || !cloudRef.current) return undefined;
     const t = setTimeout(() => {
@@ -7134,6 +7520,7 @@ function App() {
     <div className="w-full min-h-[720px] flex items-center justify-center" style={{ background: '#000' }}>
       <div className="w-full max-w-[420px] h-[780px] flex flex-col overflow-hidden relative" style={{ background: COLORS.bg, borderRadius: 32, border: '1px solid #1B211A' }}>
         <div className="flex-1 overflow-y-auto">
+          {onboardStage === 'profile' && window.VLBackend && window.VLBackend.account && <div className='px-5 pt-5'><AccountPanel compact profile={profile} friends={friends} setFriends={setFriends} games={games} onAuthChange={() => setAuthTick((n) => n + 1)} /></div>}
           {onboardStage === 'profile' && <ProfileSetupScreen onDone={handleProfileDone} />}
           {onboardStage === 'guide' && <FeatureGuideScreen onDone={handleGuideDone} />}
           {onboardStage === 'home' && (
@@ -7176,7 +7563,7 @@ function App() {
                   )}
                   {activeTab === 'settings' && (
                     <SettingsTab
-                      home={home} profile={profile} setProfile={setProfile} friends={friends} setFriends={setFriends}
+                      home={home} profile={profile} setProfile={setProfile} friends={friends} setFriends={setFriends} games={games} onAuthChange={() => setAuthTick((n) => n + 1)}
                       notifPrefs={notifPrefs} setNotifPrefs={setNotifPrefs} history={history}
                       onReopenGuide={() => setOnboardStage('guide')} onReset={resetApp}
                       onOpenHomeSearch={() => setHomeSearchOpen(true)}

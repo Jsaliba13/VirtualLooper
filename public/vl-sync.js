@@ -22,7 +22,41 @@
   var CLAIMS = 'vl.claims';
   function loadClaims() { try { return JSON.parse(localStorage.getItem(CLAIMS) || '{}'); } catch (e) { return {}; } }
   function saveClaim(code, id) { var k = loadClaims(); k[code] = id; try { localStorage.setItem(CLAIMS, JSON.stringify(k)); } catch (e) { /* storage blocked */ } }
+  var SESS = 'vl.session';
+  function sessTok() { try { return localStorage.getItem(SESS) || ''; } catch (e) { return ''; } }
+  function setSess(t) { try { if (t) localStorage.setItem(SESS, t); else localStorage.removeItem(SESS); } catch (e) { /* storage blocked */ } }
+  function aapi(method, url, body) {
+    var headers = { 'Content-Type': 'application/json' };
+    if (sessTok()) headers['x-vl-session'] = sessTok();
+    return fetch(url, { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) { if (r.status === 401 && sessTok()) setSess(''); var e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+        return j;
+      });
+    });
+  }
+  var account = {
+    signedIn: function () { return !!sessTok(); },
+    signup: function (email, password, name) { return aapi('POST', '/api/auth/signup', { email: email, password: password, name: name }).then(function (j) { setSess(j.session); return j.user; }); },
+    login: function (email, password) { return aapi('POST', '/api/auth/login', { email: email, password: password }).then(function (j) { setSess(j.session); return j.user; }); },
+    logout: function () { return aapi('POST', '/api/auth/logout', {}).then(function () { setSess(''); }, function () { setSess(''); }); },
+    me: function () { return aapi('GET', '/api/me').then(function (j) { return j.user; }); },
+    setSettings: function (s) { return aapi('POST', '/api/me/settings', s).then(function (j) { return j.user; }); },
+    search: function (q) { return aapi('GET', '/api/friends/search?q=' + encodeURIComponent(q)).then(function (j) { return j.results; }); },
+    suggest: function (names) { return aapi('POST', '/api/friends/suggest', { names: names }).then(function (j) { return j.suggestions; }); },
+    friends: function () { return aapi('GET', '/api/friends'); },
+    request: function (id) { return aapi('POST', '/api/friends/request', { userId: id }); },
+    respond: function (id, accept) { return aapi('POST', '/api/friends/respond', { userId: id, accept: !!accept }); },
+    remove: function (id) { return aapi('POST', '/api/friends/remove', { userId: id }); },
+    doc: function () {
+      return {
+        get: function () { return aapi('GET', '/api/me/data').then(function (j) { return { exists: !!j.json, data: function () { return { json: j.json }; } }; }); },
+        set: function (data) { return aapi('PUT', '/api/me/data', { json: data.json }); }
+      };
+    }
+  };
   window.VLBackend = {
+    account: account,
     kind: 'vl-backend',
     supportsScorers: true,
     doc: function (path) {
